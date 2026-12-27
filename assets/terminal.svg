@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 390" width="880" height="390">
+  <rect width="880" height="390" rx="14" fill="#111110"/>
+  <rect x="1" y="1" width="878" height="388" rx="13" fill="none" stroke="#282725" stroke-width="2"/>
+  <rect width="880" height="38" rx="14" fill="#181816"/>
+  <circle cx="24" cy="19" r="6" fill="#ef4444"/>
+  <circle cx="44" cy="19" r="6" fill="#f59e0b"/>
+  <circle cx="64" cy="19" r="6" fill="#10b981"/>
+  <text x="440" y="24" text-anchor="middle" fill="#8a8880" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13">zerolock - migration lock physics &amp; expand-contract rewrite</text>
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13">
+    <text x="26" y="70" fill="#34d399">$ zerolock audit migrations/042_add_billing.sql --history-dir migrations/001_init.sql</text>
+    <text x="26" y="96" fill="#ef4444">[CRITICAL] ZL-PG-001  042_add_billing.sql:1  table=orders  lock=SHARE [BLOCKS_WRITES]</text>
+    <text x="26" y="118" fill="#c9c6be">  CREATE INDEX on existing table 'orders' without CONCURRENTLY blocks all writes</text>
+    <text x="26" y="142" fill="#f59e0b">[HIGH]     ZL-PG-005  042_add_billing.sql:2  table=orders  lock=ACCESS EXCLUSIVE [BLOCKS_READS, BLOCKS_WRITES]</text>
+    <text x="26" y="164" fill="#c9c6be">  SET NOT NULL on 'orders.email' performs full table scan under ACCESS EXCLUSIVE</text>
+
+    <text x="26" y="204" fill="#34d399">$ zerolock rewrite migrations/042_add_billing.sql</text>
+    <text x="26" y="228" fill="#8a8880">-- zerolock expand-contract plan (dialect=postgres, pg_version=17)</text>
+    <text x="26" y="250" fill="#38bdf8">SET lock_timeout = '2s';  SET statement_timeout = '15s';</text>
+    <text x="26" y="272" fill="#eceae4">CREATE INDEX CONCURRENTLY idx_orders_user ON orders (user_id);</text>
+    <text x="26" y="294" fill="#eceae4">ALTER TABLE orders ADD CONSTRAINT orders_email_not_null CHECK (email IS NOT NULL) NOT VALID;</text>
+    <text x="26" y="316" fill="#eceae4">ALTER TABLE orders VALIDATE CONSTRAINT orders_email_not_null;</text>
+    <text x="26" y="354" fill="#10b981">All 22/22 self-tests passed. Pure Rust binary, 0 Cargo crates.</text>
+  </g>
+</svg>

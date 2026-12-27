@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "zerolock": {
+      "command": "zerolock",
+      "args": ["mcp"]
+    }
+  }
+}

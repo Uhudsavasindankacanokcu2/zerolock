@@ -1,0 +1,18 @@
+[package]
+name = "zerolock"
+version = "1.0.0"
+edition = "2021"
+description = "Offline zero-downtime SQL migration lock simulator, table-rewrite detector, and expand-contract plan generator for Postgres, MySQL, and SQLite"
+license = "MIT"
+repository = "https://github.com/Uhudsavasindankacanokcu2/zerolock"
+readme = "README.md"
+keywords = ["postgresql", "mysql", "sqlite", "migrations", "sql"]
+categories = ["command-line-utilities", "database", "development-tools"]
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true

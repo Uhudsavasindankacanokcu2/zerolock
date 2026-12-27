@@ -41,14 +41,16 @@ install -m 755 target/release/zerolock ~/.local/bin/zerolock
 ## Commands
 
 ```text
-zerolock audit <PATH...> [--history-dir DIR] [--dialect postgres|mysql|sqlite] [--pg-version 17] [--fail-on low|medium|high|critical] [--format text|json|sarif] [--comment-body]
-zerolock rewrite <FILE.sql|-> [--dialect postgres|mysql|sqlite] [--pg-version 17] [-o SAFE.sql]
-zerolock simulate <PATH...> [--history-dir DIR] [--dialect postgres|mysql|sqlite] [--pg-version 17] [--json]
-zerolock html <PATH...> [--history-dir DIR] [--dialect postgres|mysql|sqlite] [-o lock-report.html]
+zerolock audit <PATH...> [--history-dir DIR] [--schema FILE|DIR] [--dialect postgres|mysql|sqlite] [--pg-version 17] [--fail-on low|medium|high|critical] [--format text|json|sarif] [--comment-body]
+zerolock rewrite <FILE.sql|-> [--dialect postgres|mysql|sqlite] [--pg-version 17] [--preflight] [-o SAFE.sql]
+zerolock simulate <PATH...> [--history-dir DIR] [--schema FILE|DIR] [--dialect postgres|mysql|sqlite] [--pg-version 17] [--json]
+zerolock html <PATH...> [--history-dir DIR] [--schema FILE|DIR] [--dialect postgres|mysql|sqlite] [-o lock-report.html]
 zerolock mcp
 zerolock selftest
 zerolock bench
 ```
+
+Baseline schema loaders (`--schema` and `--history-dir`) automatically parse `.sql`, Prisma (`schema.prisma`), Drizzle Kit (`*_snapshot.json`), and Alembic (`versions/*.py`) files into the stateful catalog before auditing new migrations. Pass `--preflight` to `zerolock rewrite` to prepend table-scoped `pg_stat_activity`, `pg_locks`, and `pg_stat_progress_vacuum` lock-holder checks (or `performance_schema.metadata_locks` for MySQL).
 
 ## Rules Covered
 

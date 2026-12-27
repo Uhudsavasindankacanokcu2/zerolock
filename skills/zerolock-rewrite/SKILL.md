@@ -10,7 +10,7 @@ Use `zerolock rewrite` whenever a migration acquires `ACCESS EXCLUSIVE` or `SHAR
 ## Usage
 
 ```sh
-zerolock rewrite migrations/0042_unsafe.sql --dialect postgres --pg-version 17 -o migrations/0042_safe.sql
+zerolock rewrite migrations/0042_unsafe.sql --dialect postgres --pg-version 17 --preflight -o migrations/0042_safe.sql
 ```
 
 Or pass SQL via stdin:

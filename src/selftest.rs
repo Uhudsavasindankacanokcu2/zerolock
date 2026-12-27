@@ -1,17 +1,18 @@
-//! 22 built-in deterministic verification tests and 5,000-statement benchmark suite.
+//! 26 built-in deterministic verification tests and 5,000-statement benchmark suite.
 
 use std::time::Instant;
 
 use crate::analyze::{analyze_migrations, AnalyzeOptions, Dialect, Severity};
+use crate::baseline::{parse_alembic_python, parse_drizzle_snapshot, parse_prisma_schema};
 use crate::mcp::handle_mcp_request;
 use crate::report::{format_json, format_pr_comment, format_sarif, render_html};
-use crate::rewrite::rewrite_migration;
+use crate::rewrite::{rewrite_migration, rewrite_migration_with_options, RewriteOptions};
 use crate::sql::split_sql_statements;
 
 type TestCase = (&'static str, fn() -> Result<(), String>);
 
 pub fn run_selftest() -> Result<usize, String> {
-    let tests: [TestCase; 22] = [
+    let tests: [TestCase; 26] = [
         ("01_lexer_dollar_quoted_and_comments", t01_dollar_quoted),
         ("02_goose_down_section_ignored", t02_goose_down),
         (
@@ -46,6 +47,13 @@ pub fn run_selftest() -> Result<usize, String> {
         ("20_expand_contract_rewriter", t20_rewriter),
         ("21_json_sarif_pr_comment_and_html", t21_reports),
         ("22_mcp_jsonrpc_roundtrip", t22_mcp_roundtrip),
+        ("23_prisma_baseline_schema_loader", t23_prisma_baseline),
+        ("24_drizzle_snapshot_baseline_loader", t24_drizzle_baseline),
+        ("25_alembic_python_history_loader", t25_alembic_baseline),
+        (
+            "26_preflight_pg_stat_activity_generator",
+            t26_preflight_queries,
+        ),
     ];
 
     for (name, f) in tests {
@@ -417,6 +425,149 @@ fn t22_mcp_roundtrip() -> Result<(), String> {
     check(
         call.contains("ZL-PG-001"),
         "MCP audit should flag ZL-PG-001",
+    )
+}
+
+fn t23_prisma_baseline() -> Result<(), String> {
+    let prisma = r#"
+model User {
+  id Int @id
+  orders Order[]
+}
+model Order {
+  id Int @id
+  code String @db.VarChar(32) @map("order_code")
+  note String?
+  user User @relation(fields: [userId], references: [id])
+  @@map("orders")
+}
+"#;
+    let base_sql = parse_prisma_schema(prisma);
+    check(
+        base_sql.contains("CREATE TABLE orders") && base_sql.contains("order_code VARCHAR(32)"),
+        "prisma schema should map @@map and @db.VarChar(32)",
+    )?;
+    let opts = AnalyzeOptions::default();
+    let safe_widen = analyze_migrations(
+        &[("schema.prisma".into(), base_sql.clone())],
+        &[(
+            "m1.sql".into(),
+            "SET lock_timeout = '2s';\nALTER TABLE orders ALTER COLUMN order_code TYPE VARCHAR(128);"
+                .into(),
+        )],
+        &opts,
+    );
+    check(
+        !safe_widen.findings.iter().any(|f| f.rule_id == "ZL-PG-006"),
+        "widening VARCHAR(32)->VARCHAR(128) from Prisma baseline must be safe",
+    )?;
+    let unsafe_narrow = analyze_migrations(
+        &[("schema.prisma".into(), base_sql)],
+        &[(
+            "m2.sql".into(),
+            "SET lock_timeout = '2s';\nALTER TABLE orders ALTER COLUMN order_code TYPE VARCHAR(16);"
+                .into(),
+        )],
+        &opts,
+    );
+    check(
+        unsafe_narrow
+            .findings
+            .iter()
+            .any(|f| f.rule_id == "ZL-PG-006"),
+        "narrowing VARCHAR(32)->VARCHAR(16) from Prisma baseline must trigger ZL-PG-006",
+    )
+}
+
+fn t24_drizzle_baseline() -> Result<(), String> {
+    let drizzle = r#"{
+  "version": "7",
+  "dialect": "postgresql",
+  "tables": {
+    "public.accounts": {
+      "name": "accounts",
+      "columns": {
+        "id": { "name": "id", "type": "integer", "primaryKey": true, "notNull": true },
+        "code": { "name": "code", "type": "varchar(32)", "notNull": true }
+      }
+    }
+  }
+}"#;
+    let base_sql = parse_drizzle_snapshot(drizzle)?;
+    check(
+        base_sql.contains("CREATE TABLE accounts") && base_sql.contains("code VARCHAR(32)"),
+        "drizzle snapshot should emit CREATE TABLE accounts",
+    )?;
+    let rep = analyze_migrations(
+        &[("0000_snapshot.json".into(), base_sql)],
+        &[(
+            "m.sql".into(),
+            "SET lock_timeout = '2s';\nALTER TABLE accounts ALTER COLUMN code TYPE VARCHAR(64);"
+                .into(),
+        )],
+        &AnalyzeOptions::default(),
+    );
+    check(
+        !rep.findings.iter().any(|f| f.rule_id == "ZL-PG-006"),
+        "widening from Drizzle snapshot baseline must be safe",
+    )
+}
+
+fn t25_alembic_baseline() -> Result<(), String> {
+    let py = r#"
+def upgrade():
+    op.create_table(
+        'invoices',
+        sa.Column('id', sa.Integer(), primary_key=True),
+        sa.Column('ref_code', sa.String(32), nullable=False),
+    )
+
+def downgrade():
+    op.drop_table('invoices')
+"#;
+    let base_sql = parse_alembic_python(py);
+    check(
+        base_sql.contains("CREATE TABLE invoices") && base_sql.contains("ref_code VARCHAR(32)"),
+        "alembic parser should emit CREATE TABLE invoices and ignore downgrade()",
+    )?;
+    let rep = analyze_migrations(
+        &[("0001_init.py".into(), base_sql)],
+        &[(
+            "m.sql".into(),
+            "SET lock_timeout = '2s';\nALTER TABLE invoices ALTER COLUMN ref_code TYPE VARCHAR(12);"
+                .into(),
+        )],
+        &AnalyzeOptions::default(),
+    );
+    check(
+        rep.findings.iter().any(|f| f.rule_id == "ZL-PG-006"),
+        "narrowing Alembic baseline column must trigger ZL-PG-006",
+    )
+}
+
+fn t26_preflight_queries() -> Result<(), String> {
+    let sql =
+        "ALTER TABLE orders ADD CONSTRAINT fk_user FOREIGN KEY (user_id) REFERENCES users(id);";
+    let plan = rewrite_migration_with_options(
+        "m.sql",
+        sql,
+        &AnalyzeOptions::default(),
+        &RewriteOptions { preflight: true },
+    );
+    check(
+        plan.sql.contains("pg_stat_activity")
+            && plan.sql.contains("pg_locks")
+            && plan.sql.contains("pg_stat_progress_vacuum")
+            && plan.sql.contains("'orders'"),
+        "preflight rewrite must emit pg_stat_activity, pg_locks, and autovacuum checks scoped to orders",
+    )?;
+    let mcp = handle_mcp_request(
+        r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"zerolock_rewrite","arguments":{"sql":"CREATE INDEX idx_u ON orders(user_id);","preflight":true}}}"#,
+    )
+    .ok_or("no mcp preflight")?;
+    check(
+        mcp.contains("pg_stat_activity") && mcp.contains("CONCURRENTLY"),
+        "MCP zerolock_rewrite with preflight:true should include pre-flight checks",
     )
 }
 

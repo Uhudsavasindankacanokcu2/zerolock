@@ -1,8 +1,17 @@
 //! Deterministic zero-downtime Expand-Contract SQL migration rewriter.
 //! Compiles unsafe single-step DDL into runnable multi-phase Postgres/MySQL plans.
 
+use std::collections::BTreeSet;
+
 use crate::analyze::{AnalyzeOptions, Dialect};
-use crate::sql::{clean_ident, split_sql_statements, split_top_level_commas, token_upper};
+use crate::sql::{
+    clean_ident, split_sql_statements, split_top_level_commas, token_upper, RawStatement,
+};
+
+#[derive(Debug, Clone, Default)]
+pub struct RewriteOptions {
+    pub preflight: bool,
+}
 
 #[derive(Debug, Clone)]
 pub struct RewritePlan {
@@ -13,6 +22,15 @@ pub struct RewritePlan {
 }
 
 pub fn rewrite_migration(file: &str, input: &str, opts: &AnalyzeOptions) -> RewritePlan {
+    rewrite_migration_with_options(file, input, opts, &RewriteOptions::default())
+}
+
+pub fn rewrite_migration_with_options(
+    file: &str,
+    input: &str,
+    opts: &AnalyzeOptions,
+    rw_opts: &RewriteOptions,
+) -> RewritePlan {
     let stmts = split_sql_statements(file, input);
     let mut out = String::new();
     let mut notes = Vec::new();
@@ -23,6 +41,16 @@ pub fn rewrite_migration(file: &str, input: &str, opts: &AnalyzeOptions) -> Rewr
         opts.dialect.as_str(),
         opts.pg_version
     ));
+
+    if rw_opts.preflight {
+        let tables = extract_target_tables(&stmts);
+        append_preflight_checks(&mut out, opts.dialect, &tables);
+        notes.push(format!(
+            "Prepended {} pre-flight lock-holder check queries ({} table(s))",
+            opts.dialect.as_str(),
+            tables.len()
+        ));
+    }
 
     let has_lock_timeout = stmts.iter().any(|s| {
         token_upper(&s.tokens, 0) == "SET"
@@ -263,5 +291,141 @@ pub fn rewrite_migration(file: &str, input: &str, opts: &AnalyzeOptions) -> Rewr
         statements_rewritten: rewritten,
         sql: out,
         notes,
+    }
+}
+
+fn extract_target_tables(stmts: &[RawStatement]) -> Vec<String> {
+    let mut tables = BTreeSet::new();
+    for stmt in stmts {
+        let t0 = token_upper(&stmt.tokens, 0);
+        let t1 = token_upper(&stmt.tokens, 1);
+        let t2 = token_upper(&stmt.tokens, 2);
+
+        if t0 == "ALTER" && t1 == "TABLE" {
+            let mut idx = 2usize;
+            if token_upper(&stmt.tokens, idx) == "IF"
+                && token_upper(&stmt.tokens, idx + 1) == "EXISTS"
+            {
+                idx += 2;
+            }
+            if token_upper(&stmt.tokens, idx) == "ONLY" {
+                idx += 1;
+            }
+            if let Some(tok) = stmt.tokens.get(idx) {
+                let t = clean_ident(tok);
+                if !t.is_empty() {
+                    tables.insert(t);
+                }
+            }
+        } else if t0 == "CREATE" && (t1 == "INDEX" || (t1 == "UNIQUE" && t2 == "INDEX")) {
+            let up: Vec<String> = stmt.tokens.iter().map(|s| s.to_ascii_uppercase()).collect();
+            if let Some(on_pos) = up.iter().position(|t| t == "ON") {
+                let mut next = on_pos + 1;
+                if up.get(next).map(|s| s.as_str()) == Some("ONLY") {
+                    next += 1;
+                }
+                if let Some(tok) = stmt.tokens.get(next) {
+                    let t = clean_ident(tok);
+                    if !t.is_empty() {
+                        tables.insert(t);
+                    }
+                }
+            }
+        } else if t0 == "DROP" && t1 == "TABLE" {
+            let mut idx = 2usize;
+            if token_upper(&stmt.tokens, idx) == "IF"
+                && token_upper(&stmt.tokens, idx + 1) == "EXISTS"
+            {
+                idx += 2;
+            }
+            if let Some(tok) = stmt.tokens.get(idx) {
+                let t = clean_ident(tok);
+                if !t.is_empty() {
+                    tables.insert(t);
+                }
+            }
+        } else if (t0 == "VACUUM" && t1 == "FULL") || t0 == "CLUSTER" || t0 == "TRUNCATE" {
+            let mut idx = if t0 == "VACUUM" { 2 } else { 1 };
+            if token_upper(&stmt.tokens, idx) == "TABLE" {
+                idx += 1;
+            }
+            if let Some(tok) = stmt.tokens.get(idx) {
+                let t = clean_ident(tok);
+                if !t.is_empty() {
+                    tables.insert(t);
+                }
+            }
+        }
+    }
+    tables.into_iter().collect()
+}
+
+fn append_preflight_checks(out: &mut String, dialect: Dialect, tables: &[String]) {
+    let quoted_list = if tables.is_empty() {
+        String::new()
+    } else {
+        tables
+            .iter()
+            .map(|t| format!("'{}'", t.replace('\'', "''")))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+
+    match dialect {
+        Dialect::Postgres => {
+            out.push_str("\n-- Phase 0 (Pre-flight): inspect active lock holders and long transactions before acquiring DDL locks\n");
+            if quoted_list.is_empty() {
+                out.push_str(
+                    "SELECT a.pid, a.usename, a.state, now() - a.xact_start AS xact_age, l.mode, c.relname AS table_name, left(a.query, 120) AS query\n\
+                     FROM pg_stat_activity a\n\
+                     JOIN pg_locks l ON l.pid = a.pid\n\
+                     JOIN pg_class c ON c.oid = l.relation\n\
+                     WHERE a.pid <> pg_backend_pid()\n\
+                       AND a.state <> 'idle'\n\
+                     ORDER BY xact_age DESC NULLS LAST;\n\n",
+                );
+            } else {
+                out.push_str(&format!(
+                    "SELECT a.pid, a.usename, a.state, now() - a.xact_start AS xact_age, l.mode, c.relname AS table_name, left(a.query, 120) AS query\n\
+                     FROM pg_stat_activity a\n\
+                     JOIN pg_locks l ON l.pid = a.pid\n\
+                     JOIN pg_class c ON c.oid = l.relation\n\
+                     WHERE c.relname IN ({})\n\
+                       AND a.pid <> pg_backend_pid()\n\
+                     ORDER BY xact_age DESC NULLS LAST;\n\n\
+                     -- Phase 0b (Pre-flight): check active autovacuum workers on target tables (autovacuum blocks ACCESS EXCLUSIVE)\n\
+                     SELECT v.pid, c.relname AS table_name, v.phase, v.heap_blks_scanned, v.heap_blks_total\n\
+                     FROM pg_stat_progress_vacuum v\n\
+                     JOIN pg_class c ON c.oid = v.relid\n\
+                     WHERE c.relname IN ({});\n\n",
+                    quoted_list, quoted_list
+                ));
+            }
+        }
+        Dialect::Mysql => {
+            out.push_str("\n-- Phase 0 (Pre-flight): inspect InnoDB transactions and metadata lock holders\n");
+            if quoted_list.is_empty() {
+                out.push_str(
+                    "SELECT t.trx_id, t.trx_mysql_thread_id, t.trx_started, t.trx_state, left(t.trx_query, 120) AS query\n\
+                     FROM information_schema.innodb_trx t\n\
+                     ORDER BY t.trx_started ASC;\n\n",
+                );
+            } else {
+                out.push_str(&format!(
+                    "SELECT ml.OBJECT_SCHEMA, ml.OBJECT_NAME, ml.LOCK_TYPE, ml.LOCK_STATUS, th.PROCESSLIST_ID, th.PROCESSLIST_TIME, left(th.PROCESSLIST_INFO, 120) AS query\n\
+                     FROM performance_schema.metadata_locks ml\n\
+                     JOIN performance_schema.threads th ON th.THREAD_ID = ml.OWNER_THREAD_ID\n\
+                     WHERE ml.OBJECT_NAME IN ({});\n\n",
+                    quoted_list
+                ));
+            }
+        }
+        Dialect::Sqlite => {
+            out.push_str(
+                "\n-- Phase 0 (Pre-flight): ensure busy timeout and check foreign key integrity before rebuild\n\
+                 PRAGMA busy_timeout = 5000;\n\
+                 PRAGMA foreign_key_check;\n\n",
+            );
+        }
     }
 }

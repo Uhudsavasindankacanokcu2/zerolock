@@ -1,6 +1,6 @@
 {
   "name": "zerolock",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Offline zero-downtime SQL migration lock simulator, table-rewrite detector, and expand-contract plan generator.",
   "mcpServers": {
     "zerolock": {

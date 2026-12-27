@@ -4,9 +4,10 @@ use std::fs;
 use std::io::{self, BufRead, Write};
 
 use crate::analyze::{analyze_migrations, AnalyzeOptions, Dialect};
+use crate::baseline::collect_baseline_inputs;
 use crate::json::{escape_json, parse_json, JsonVal};
 use crate::report::{format_simulate_text, format_text};
-use crate::rewrite::rewrite_migration;
+use crate::rewrite::{rewrite_migration_with_options, RewriteOptions};
 
 pub fn serve_stdio() -> Result<(), String> {
     let stdin = io::stdin();
@@ -49,7 +50,7 @@ pub fn handle_mcp_request(line: &str) -> Option<String> {
         )),
         "notifications/initialized" => None,
         "tools/list" => Some(format!(
-            "{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"tools\":[{{\"name\":\"zerolock_audit\",\"description\":\"Audit SQL migration files or raw DDL text for production lock queues, full table rewrites, and zero-downtime hazards across Postgres, MySQL, and SQLite.\",\"inputSchema\":{{\"type\":\"object\",\"properties\":{{\"path\":{{\"type\":\"string\"}},\"sql\":{{\"type\":\"string\"}},\"dialect\":{{\"type\":\"string\"}},\"pg_version\":{{\"type\":\"integer\"}}}}}}}},{{\"name\":\"zerolock_rewrite\",\"description\":\"Compile an unsafe SQL migration into a multi-phase zero-downtime expand-contract SQL plan with lock_timeout, CONCURRENTLY, and NOT VALID + VALIDATE CONSTRAINT.\",\"inputSchema\":{{\"type\":\"object\",\"properties\":{{\"path\":{{\"type\":\"string\"}},\"sql\":{{\"type\":\"string\"}},\"dialect\":{{\"type\":\"string\"}},\"pg_version\":{{\"type\":\"integer\"}}}}}}}},{{\"name\":\"zerolock_simulate\",\"description\":\"Simulate the lock acquisition timeline (ACCESS EXCLUSIVE / SHARE / INSTANT) and read/write blocking matrix across SQL migrations.\",\"inputSchema\":{{\"type\":\"object\",\"properties\":{{\"path\":{{\"type\":\"string\"}},\"sql\":{{\"type\":\"string\"}},\"dialect\":{{\"type\":\"string\"}}}}}}}}]}}}}",
+            "{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"tools\":[{{\"name\":\"zerolock_audit\",\"description\":\"Audit SQL migration files or raw DDL text for production lock queues, full table rewrites, and zero-downtime hazards across Postgres, MySQL, and SQLite. Supports Prisma, Drizzle, and Alembic baseline schemas.\",\"inputSchema\":{{\"type\":\"object\",\"properties\":{{\"path\":{{\"type\":\"string\"}},\"sql\":{{\"type\":\"string\"}},\"schema\":{{\"type\":\"string\"}},\"dialect\":{{\"type\":\"string\"}},\"pg_version\":{{\"type\":\"integer\"}}}}}}}},{{\"name\":\"zerolock_rewrite\",\"description\":\"Compile an unsafe SQL migration into a multi-phase zero-downtime expand-contract SQL plan with lock_timeout, CONCURRENTLY, NOT VALID + VALIDATE CONSTRAINT, and optional pg_stat_activity pre-flight lock checks.\",\"inputSchema\":{{\"type\":\"object\",\"properties\":{{\"path\":{{\"type\":\"string\"}},\"sql\":{{\"type\":\"string\"}},\"dialect\":{{\"type\":\"string\"}},\"pg_version\":{{\"type\":\"integer\"}},\"preflight\":{{\"type\":\"boolean\"}}}}}}}},{{\"name\":\"zerolock_simulate\",\"description\":\"Simulate the lock acquisition timeline (ACCESS EXCLUSIVE / SHARE / INSTANT) and read/write blocking matrix across SQL migrations.\",\"inputSchema\":{{\"type\":\"object\",\"properties\":{{\"path\":{{\"type\":\"string\"}},\"sql\":{{\"type\":\"string\"}},\"schema\":{{\"type\":\"string\"}},\"dialect\":{{\"type\":\"string\"}}}}}}}}]}}}}",
             id_json
         )),
         "tools/call" => {
@@ -105,17 +106,32 @@ fn dispatch_tool(name: &str, args: Option<&JsonVal>) -> Result<String, String> {
             return Err(format!("{} requires 'path' or 'sql'", name));
         };
 
+    let history = if let Some(sp) = args.and_then(|a| a.get("schema")).and_then(|v| v.as_str()) {
+        collect_baseline_inputs(&[sp.to_string()])?
+    } else {
+        Vec::new()
+    };
+    let preflight = args
+        .and_then(|a| a.get("preflight"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+
     match name {
         "zerolock_audit" => {
-            let rep = analyze_migrations(&[], &[(label, sql_text)], &opts);
+            let rep = analyze_migrations(&history, &[(label, sql_text)], &opts);
             Ok(format_text(&rep, None))
         }
         "zerolock_rewrite" => {
-            let plan = rewrite_migration(&label, &sql_text, &opts);
+            let plan = rewrite_migration_with_options(
+                &label,
+                &sql_text,
+                &opts,
+                &RewriteOptions { preflight },
+            );
             Ok(plan.sql)
         }
         "zerolock_simulate" => {
-            let rep = analyze_migrations(&[], &[(label, sql_text)], &opts);
+            let rep = analyze_migrations(&history, &[(label, sql_text)], &opts);
             Ok(format_simulate_text(&rep))
         }
         other => Err(format!("unknown tool '{}'", other)),

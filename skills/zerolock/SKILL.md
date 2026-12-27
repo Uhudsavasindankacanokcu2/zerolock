@@ -13,9 +13,9 @@ Use `zerolock` to verify SQL migrations offline without connecting to a live dat
   ```sh
   zerolock audit migrations/ --dialect postgres --pg-version 17 --fail-on high
   ```
-- Replay historical migrations first so brand-new tables are distinguished from live tables:
+- Replay historical migrations or Prisma/Drizzle/Alembic baseline schemas first so existing column types and brand-new tables are tracked accurately:
   ```sh
-  zerolock audit migrations/0042_add_idx.sql --history-dir migrations/ --fail-on medium
+  zerolock audit migrations/0042_add_idx.sql --history-dir migrations/ --schema prisma/schema.prisma --fail-on medium
   ```
 - Inspect the statement-by-statement lock acquisition matrix:
   ```sh

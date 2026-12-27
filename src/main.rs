@@ -5,11 +5,12 @@ use std::path::{Path, PathBuf};
 use std::process;
 
 use zerolock::analyze::{analyze_migrations, AnalyzeOptions, Dialect, Severity};
+use zerolock::baseline::collect_baseline_inputs;
 use zerolock::mcp::serve_stdio;
 use zerolock::report::{
     format_json, format_pr_comment, format_sarif, format_simulate_text, format_text, render_html,
 };
-use zerolock::rewrite::rewrite_migration;
+use zerolock::rewrite::{rewrite_migration, rewrite_migration_with_options, RewriteOptions};
 use zerolock::selftest::{run_bench, run_selftest};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -22,17 +23,17 @@ USAGE:
   zerolock <COMMAND> [ARGS]
 
 COMMANDS:
-  audit <PATH...> [--history-dir DIR] [--dialect postgres|mysql|sqlite] [--pg-version 17]
+  audit <PATH...> [--history-dir DIR] [--schema FILE|DIR] [--dialect postgres|mysql|sqlite] [--pg-version 17]
                   [--fail-on low|medium|high|critical] [--format text|json|sarif] [--comment-body]
                         Audit SQL migrations for blocking locks, table rewrites, and lock-queue hazards
-  rewrite <FILE.sql|-> [--dialect postgres|mysql|sqlite] [--pg-version 17] [-o SAFE.sql]
+  rewrite <FILE.sql|-> [--dialect postgres|mysql|sqlite] [--pg-version 17] [--preflight] [-o SAFE.sql]
                         Compile unsafe DDL into a multi-phase zero-downtime expand-contract SQL plan
-  simulate <PATH...> [--history-dir DIR] [--dialect postgres|mysql|sqlite] [--pg-version 17] [--json]
+  simulate <PATH...> [--history-dir DIR] [--schema FILE|DIR] [--dialect postgres|mysql|sqlite] [--pg-version 17] [--json]
                         Print the full statement-by-statement lock mode and read/write blocking timeline
-  html <PATH...> [--history-dir DIR] [--dialect postgres|mysql|sqlite] [-o lock-report.html]
+  html <PATH...> [--history-dir DIR] [--schema FILE|DIR] [--dialect postgres|mysql|sqlite] [-o lock-report.html]
                         Generate a zero-CDN dark-mode HTML Lock Matrix report
   mcp                   Run stdio JSON-RPC 2.0 MCP server
-  selftest              Run 22 built-in deterministic verification tests
+  selftest              Run 26 built-in deterministic verification tests
   bench                 Run 5,000-statement migration simulation benchmark
 
 FLAGS:
@@ -151,7 +152,7 @@ fn walk_sql(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
 
 fn cmd_audit(args: &[String]) -> i32 {
     let mut paths = Vec::new();
-    let mut history_dir: Option<String> = None;
+    let mut history_dirs: Vec<String> = Vec::new();
     let mut dialect = Dialect::Postgres;
     let mut pg_version = 17u32;
     let mut fail_on: Option<Severity> = None;
@@ -161,8 +162,8 @@ fn cmd_audit(args: &[String]) -> i32 {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--history-dir" if i + 1 < args.len() => {
-                history_dir = Some(args[i + 1].clone());
+            "--history-dir" | "--schema" if i + 1 < args.len() => {
+                history_dirs.push(args[i + 1].clone());
                 i += 2;
             }
             "--dialect" if i + 1 < args.len() => {
@@ -211,15 +212,16 @@ fn cmd_audit(args: &[String]) -> i32 {
         paths.push(".".to_string());
     }
 
-    let history = match history_dir {
-        Some(h) => match collect_sql_files(&[h]) {
+    let history = if history_dirs.is_empty() {
+        Vec::new()
+    } else {
+        match collect_baseline_inputs(&history_dirs) {
             Ok(v) => v,
             Err(e) => {
                 eprintln!("{}", e);
                 return 1;
             }
-        },
-        None => Vec::new(),
+        }
     };
     let targets = match collect_sql_files(&paths) {
         Ok(v) => v,
@@ -262,6 +264,7 @@ fn cmd_rewrite(args: &[String]) -> i32 {
     let mut out_path: Option<String> = None;
     let mut dialect = Dialect::Postgres;
     let mut pg_version = 17u32;
+    let mut preflight = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -277,6 +280,10 @@ fn cmd_rewrite(args: &[String]) -> i32 {
             "--pg-version" if i + 1 < args.len() => {
                 pg_version = args[i + 1].parse().unwrap_or(17);
                 i += 2;
+            }
+            "--preflight" => {
+                preflight = true;
+                i += 1;
             }
             "-o" | "--out" if i + 1 < args.len() => {
                 out_path = Some(args[i + 1].clone());
@@ -305,7 +312,12 @@ fn cmd_rewrite(args: &[String]) -> i32 {
         dialect,
         pg_version,
     };
-    let plan = rewrite_migration(&files[0].0, &files[0].1, &opts);
+    let plan = rewrite_migration_with_options(
+        &files[0].0,
+        &files[0].1,
+        &opts,
+        &RewriteOptions { preflight },
+    );
     if let Some(op) = out_path {
         if let Err(e) = fs::write(&op, &plan.sql) {
             eprintln!("failed to write {}: {}", op, e);
@@ -323,7 +335,7 @@ fn cmd_rewrite(args: &[String]) -> i32 {
 
 fn cmd_simulate(args: &[String]) -> i32 {
     let mut paths = Vec::new();
-    let mut history_dir: Option<String> = None;
+    let mut history_dirs: Vec<String> = Vec::new();
     let mut dialect = Dialect::Postgres;
     let mut pg_version = 17u32;
     let mut as_json = false;
@@ -331,8 +343,8 @@ fn cmd_simulate(args: &[String]) -> i32 {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--history-dir" if i + 1 < args.len() => {
-                history_dir = Some(args[i + 1].clone());
+            "--history-dir" | "--schema" if i + 1 < args.len() => {
+                history_dirs.push(args[i + 1].clone());
                 i += 2;
             }
             "--dialect" if i + 1 < args.len() => {
@@ -358,11 +370,17 @@ fn cmd_simulate(args: &[String]) -> i32 {
     if paths.is_empty() {
         paths.push(".".to_string());
     }
-    let history = history_dir
-        .map(|h| collect_sql_files(&[h]))
-        .transpose()
-        .unwrap_or(None)
-        .unwrap_or_default();
+    let history = if history_dirs.is_empty() {
+        Vec::new()
+    } else {
+        match collect_baseline_inputs(&history_dirs) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("{}", e);
+                return 1;
+            }
+        }
+    };
     let targets = match collect_sql_files(&paths) {
         Ok(v) => v,
         Err(e) => {
@@ -385,15 +403,15 @@ fn cmd_simulate(args: &[String]) -> i32 {
 
 fn cmd_html(args: &[String]) -> i32 {
     let mut paths = Vec::new();
-    let mut history_dir: Option<String> = None;
+    let mut history_dirs: Vec<String> = Vec::new();
     let mut dialect = Dialect::Postgres;
     let mut out_path = "lock-report.html".to_string();
 
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--history-dir" if i + 1 < args.len() => {
-                history_dir = Some(args[i + 1].clone());
+            "--history-dir" | "--schema" if i + 1 < args.len() => {
+                history_dirs.push(args[i + 1].clone());
                 i += 2;
             }
             "--dialect" if i + 1 < args.len() => {
@@ -415,11 +433,17 @@ fn cmd_html(args: &[String]) -> i32 {
     if paths.is_empty() {
         paths.push(".".to_string());
     }
-    let history = history_dir
-        .map(|h| collect_sql_files(&[h]))
-        .transpose()
-        .unwrap_or(None)
-        .unwrap_or_default();
+    let history = if history_dirs.is_empty() {
+        Vec::new()
+    } else {
+        match collect_baseline_inputs(&history_dirs) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("{}", e);
+                return 1;
+            }
+        }
+    };
     let targets = match collect_sql_files(&paths) {
         Ok(v) => v,
         Err(e) => {

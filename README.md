@@ -25,6 +25,12 @@ A migration that runs in 2 ms against a 50-row local database can still take dow
 
 ## Install
 
+Claude Code Marketplace:
+
+```sh
+claude plugin install zerolock --marketplace Uhudsavasindankacanokcu2/zerolock
+```
+
 Homebrew:
 
 ```sh

@@ -1,0 +1,17 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "zerolock",
+  "description": "Offline zero-downtime SQL migration lock simulator, table-rewrite detector, and expand-contract plan generator.",
+  "owner": {
+    "name": "Berkan Sal",
+    "url": "https://github.com/Uhudsavasindankacanokcu2"
+  },
+  "plugins": [
+    {
+      "name": "zerolock",
+      "description": "Offline zero-downtime SQL migration lock simulator, table-rewrite detector, and expand-contract plan generator.",
+      "source": "./",
+      "category": "development"
+    }
+  ]
+}

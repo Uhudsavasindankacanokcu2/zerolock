@@ -30,3 +30,15 @@ jobs:
           cargo build --release
           ./target/release/zerolock selftest
           ./target/release/zerolock bench
+
+  wasm:
+    name: Verify WebAssembly Studio
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Compile and smoke-test zerolock.wasm
+        run: |
+          rustup target add wasm32-unknown-unknown
+          rustc --edition 2021 --crate-type cdylib -C opt-level=s -C lto=yes -C strip=symbols --target wasm32-unknown-unknown src/lib.rs -o /tmp/zerolock.wasm
+          node -e 'const fs=require("fs");WebAssembly.instantiate(fs.readFileSync("/tmp/zerolock.wasm")).then(({instance})=>{const e=instance.exports;const s="CREATE INDEX idx_u ON users(email);";const b=new TextEncoder().encode(s);const p=e.zerolock_alloc_input(b.length);new Uint8Array(e.memory.buffer,p,b.length).set(b);e.zerolock_wasm_audit_json(0,17);const out=new TextDecoder().decode(new Uint8Array(e.memory.buffer,e.zerolock_result_ptr(),e.zerolock_result_len()).slice());if(!out.includes("ZL-PG-001")) process.exit(1);console.log("zerolock.wasm OK:",out.length,"B");});'

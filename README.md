@@ -15,6 +15,8 @@
 
 # zerolock
 
+**[Try Live WebAssembly SQL Lock Studio](https://uhudsavasindankacanokcu2.github.io/zerolock/)** (runs 100% locally in your browser via `docs/zerolock.wasm`, zero backend)
+
 Single-binary, zero-dependency Rust engine for offline zero-downtime SQL migration auditing, stateful lock-queue simulation, and automatic expand-contract SQL rewriting across PostgreSQL, MySQL/InnoDB, and SQLite.
 
 A migration that runs in 2 ms against a 50-row local database can still take down production when `ALTER TABLE` queues behind a slow `SELECT`, acquires `ACCESS EXCLUSIVE`, or triggers a full heap rewrite. `zerolock` replays your schema history to track live tables, columns, and validated constraints (avoiding false positives on brand-new tables created in the same migration), calculates the exact lock mode and read/write blocking matrix for every statement, and compiles unsafe DDL into multi-phase zero-downtime SQL.

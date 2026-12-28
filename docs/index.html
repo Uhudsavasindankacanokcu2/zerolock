@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>zerolock Studio | Offline Zero-Downtime SQL Migration Lock Simulator (WASM)</title>
+<meta name="description" content="Simulate PostgreSQL, MySQL, and SQLite DDL lock queues and compile zero-downtime expand-contract SQL directly in your browser via zero-dependency Rust WebAssembly." />
+<style>
+  :root {
+    --bg: #080c12; --panel: #0e141e; --panel2: #131c29; --border: #202d40;
+    --text: #e6edf7; --muted: #8a9bb5; --accent: #38bdf8;
+    --red: #ef4444; --amber: #f59e0b; --green: #22c55e;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text); font-family: var(--sans); height: 100%; }
+  header {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 10px 16px; border-bottom: 1px solid var(--border); background: #0a0f17; flex-wrap: wrap;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .brand h1 { font-size: 16px; margin: 0; font-family: var(--mono); }
+  .pill { font-size: 11px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); font-family: var(--mono); }
+  .pill.safe { background: rgba(34,197,94,0.14); border-color: rgba(34,197,94,0.45); color: #86efac; }
+  .pill.crit { background: rgba(239,68,68,0.16); border-color: rgba(239,68,68,0.5); color: #fca5a5; }
+  .pill.warn { background: rgba(245,158,11,0.16); border-color: rgba(245,158,11,0.5); color: #fcd34d; }
+  .controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  select, button, a.btn {
+    background: var(--panel2); color: var(--text); border: 1px solid var(--border);
+    padding: 6px 10px; border-radius: 6px; font-size: 12px; font-family: var(--mono);
+    cursor: pointer; text-decoration: none;
+  }
+  button.primary { background: #0c2b3d; border-color: #256f96; color: #bae6fd; }
+  button:hover, a.btn:hover { border-color: var(--accent); }
+  label.chk { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-family: var(--mono); color: var(--muted); cursor: pointer; }
+  main { display: grid; grid-template-columns: 1fr 1fr; height: calc(100vh - 54px); }
+  @media (max-width: 960px) { main { grid-template-columns: 1fr; height: auto; } }
+  .col { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--border); }
+  .bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; background: var(--panel); border-bottom: 1px solid var(--border); font-family: var(--mono); font-size: 12px; color: var(--muted); }
+  textarea, pre.sql-out {
+    flex: 1; margin: 0; border: 0; outline: 0; padding: 12px 14px; background: #090e16;
+    color: #dbe7f5; font-family: var(--mono); font-size: 12.5px; line-height: 1.5; overflow: auto;
+    min-height: 240px; resize: none;
+  }
+  .pane { border-top: 1px solid var(--border); background: var(--panel); padding: 10px 12px; overflow: auto; max-height: 46%; font-family: var(--mono); font-size: 11.5px; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 5px 7px; border-bottom: 1px solid #1b2535; }
+  th { color: var(--muted); font-weight: 600; font-size: 10.5px; text-transform: uppercase; }
+  .tag { display: inline-block; padding: 1px 6px; border-radius: 4px; font-size: 10.5px; font-weight: 600; }
+  .t-red { background: rgba(239,68,68,0.2); color: #fca5a5; }
+  .t-amb { background: rgba(245,158,11,0.2); color: #fcd34d; }
+  .t-grn { background: rgba(34,197,94,0.2); color: #86efac; }
+  .finding { border: 1px solid var(--border); border-radius: 6px; padding: 7px 9px; margin-bottom: 7px; background: #0a1019; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <h1>zerolock studio</h1>
+    <span id="status" class="pill">loading zerolock.wasm...</span>
+    <span id="timing" class="pill">0 ms</span>
+  </div>
+  <div class="controls">
+    <select id="preset">
+      <option value="pg_outage">PG: Outage Migration (Index + Volatile Default + NOT NULL)</option>
+      <option value="pg_fk">PG: Unvalidated Foreign Key + Column Type Rewrite</option>
+      <option value="pg_safe">PG: Safe Zero-Downtime Expand-Contract</option>
+      <option value="mysql_copy">MySQL: ALGORITHM=COPY + MODIFY Without LOCK=NONE</option>
+      <option value="sqlite_rebuild">SQLite: Table Drop Rebuild Hazard</option>
+    </select>
+    <select id="dialect">
+      <option value="0">PostgreSQL 17</option>
+      <option value="1">MySQL 8</option>
+      <option value="2">SQLite 3</option>
+    </select>
+    <label class="chk"><input type="checkbox" id="preflight" checked /> --preflight</label>
+    <button id="btn-copy" class="primary" type="button">Copy Safe SQL</button>
+    <a class="btn" href="https://github.com/Uhudsavasindankacanokcu2/zerolock" target="_blank" rel="noopener">GitHub</a>
+  </div>
+</header>
+
+<main>
+  <section class="col">
+    <div class="bar"><span>INPUT MIGRATION SQL (runs 100% locally in WASM)</span><span id="meta"></span></div>
+    <textarea id="sql-in" spellcheck="false"></textarea>
+    <div class="pane" id="locks-pane"></div>
+  </section>
+  <section class="col">
+    <div class="bar"><span>SAFE EXPAND-CONTRACT REWRITE (zerolock rewrite)</span><button id="btn-apply" type="button">Audit Safe Plan -></button></div>
+    <pre id="sql-out" class="sql-out"></pre>
+    <div class="pane" id="findings-pane"></div>
+  </section>
+</main>
+
+<script>
+const PRESETS = {
+  pg_outage: {
+    dialect: "0",
+    sql: `-- Existing production table: orders (50M rows)
+CREATE INDEX idx_orders_customer ON orders (customer_id);
+ALTER TABLE orders ADD COLUMN tracking_uuid uuid DEFAULT gen_random_uuid();
+ALTER TABLE orders ALTER COLUMN status SET NOT NULL;`
+  },
+  pg_fk: {
+    dialect: "0",
+    sql: `ALTER TABLE invoices ADD CONSTRAINT fk_inv_org FOREIGN KEY (org_id) REFERENCES orgs(id);
+ALTER TABLE invoices ALTER COLUMN amount TYPE numeric(18,4);`
+  },
+  pg_safe: {
+    dialect: "0",
+    sql: `SET lock_timeout = '3s';
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_orders_customer ON orders (customer_id);
+ALTER TABLE orders ADD CONSTRAINT chk_status_nn CHECK (status IS NOT NULL) NOT VALID;
+ALTER TABLE orders VALIDATE CONSTRAINT chk_status_nn;
+ALTER TABLE orders ALTER COLUMN status SET NOT NULL;`
+  },
+  mysql_copy: {
+    dialect: "1",
+    sql: `ALTER TABLE users ADD COLUMN bio TEXT, ALGORITHM=COPY;
+ALTER TABLE users MODIFY COLUMN email VARCHAR(320) NOT NULL;`
+  },
+  sqlite_rebuild: {
+    dialect: "2",
+    sql: `CREATE TABLE users_new (id INTEGER PRIMARY KEY, email TEXT NOT NULL);
+INSERT INTO users_new SELECT id, email FROM users;
+DROP TABLE users;
+ALTER TABLE users_new RENAME TO users;`
+  }
+};
+
+(async function () {
+  const sqlIn = document.getElementById("sql-in");
+  const sqlOut = document.getElementById("sql-out");
+  const locksPane = document.getElementById("locks-pane");
+  const findingsPane = document.getElementById("findings-pane");
+  const statusEl = document.getElementById("status");
+  const timingEl = document.getElementById("timing");
+  const metaEl = document.getElementById("meta");
+  const presetEl = document.getElementById("preset");
+  const dialectEl = document.getElementById("dialect");
+  const preflightEl = document.getElementById("preflight");
+
+  const enc = new TextEncoder();
+  const dec = new TextDecoder();
+  let wasm = null;
+
+  function call(fn, input, ...args) {
+    const b = enc.encode(input);
+    const p = wasm.zerolock_alloc_input(b.length);
+    new Uint8Array(wasm.memory.buffer, p, b.length).set(b);
+    fn(...args);
+    return dec.decode(new Uint8Array(wasm.memory.buffer, wasm.zerolock_result_ptr(), wasm.zerolock_result_len()).slice());
+  }
+
+  function esc(s) {
+    return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  }
+
+  function run() {
+    if (!wasm) return;
+    const d = parseInt(dialectEl.value, 10) || 0;
+    const pre = preflightEl.checked ? 1 : 0;
+    const t0 = performance.now();
+    const auditRaw = call(wasm.zerolock_wasm_audit_json, sqlIn.value, d, 17);
+    const rewritten = call(wasm.zerolock_wasm_rewrite, sqlIn.value, d, 17, pre);
+    const dt = performance.now() - t0;
+
+    const rep = JSON.parse(auditRaw);
+    sqlOut.textContent = rewritten;
+    timingEl.textContent = dt.toFixed(2) + " ms (WASM)";
+    metaEl.textContent = rep.statements_analyzed + " stmts, " + rep.tables_tracked + " tables";
+
+    const s = rep.summary;
+    if (s.critical > 0) {
+      statusEl.textContent = s.critical + " CRITICAL, " + s.high + " HIGH";
+      statusEl.className = "pill crit";
+    } else if (s.high > 0 || s.medium > 0) {
+      statusEl.textContent = s.high + " HIGH, " + s.medium + " MED";
+      statusEl.className = "pill warn";
+    } else {
+      statusEl.textContent = "ZERO-DOWNTIME SAFE";
+      statusEl.className = "pill safe";
+    }
+
+    const rows = (rep.locks || []).map((lk) => {
+      const rBadge = lk.blocks_reads ? '<span class="tag t-red">BLOCKED</span>' : '<span class="tag t-grn">ONLINE</span>';
+      const wBadge = lk.blocks_writes ? '<span class="tag t-red">BLOCKED</span>' : '<span class="tag t-grn">ONLINE</span>';
+      const rwBadge = lk.rewrites_table ? '<span class="tag t-red">REWRITE</span>' : '<span class="tag t-grn">NO</span>';
+      return "<tr><td>L" + lk.line + "</td><td>" + esc(lk.table) + "</td><td>" + esc(lk.lock_mode) + "</td><td>" + rBadge + "</td><td>" + wBadge + "</td><td>" + rwBadge + "</td></tr>";
+    }).join("");
+    locksPane.innerHTML = "<table><thead><tr><th>Line</th><th>Table</th><th>Lock Mode</th><th>Reads</th><th>Writes</th><th>Table Rewrite</th></tr></thead><tbody>" + (rows || "<tr><td colspan='6'>No DDL lock events</td></tr>") + "</tbody></table>";
+
+    const fhtml = (rep.findings || []).map((f) => {
+      const cls = f.severity === "critical" ? "t-red" : (f.severity === "high" ? "t-amb" : "t-grn");
+      return '<div class="finding"><span class="tag ' + cls + '">' + esc(f.severity.toUpperCase()) + "</span> <strong>" + esc(f.rule_id) + "</strong> (L" + f.line + ", " + esc(f.table) + ")<br/>" + esc(f.title) + '<br/><span style="color:#86efac">Fix: ' + esc(f.remediation) + "</span></div>";
+    }).join("");
+    findingsPane.innerHTML = fhtml || '<div class="finding" style="color:#86efac">No blocking lock or table-rewrite hazards detected.</div>';
+  }
+
+  function loadPreset(id) {
+    const p = PRESETS[id];
+    if (!p) return;
+    dialectEl.value = p.dialect;
+    sqlIn.value = p.sql;
+    run();
+  }
+
+  try {
+    const resp = await fetch("./zerolock.wasm");
+    if (!resp.ok) throw new Error("HTTP " + resp.status);
+    const { instance } = await WebAssembly.instantiate(await resp.arrayBuffer());
+    wasm = instance.exports;
+    loadPreset(presetEl.value);
+  } catch (e) {
+    statusEl.textContent = "WASM ERROR: " + e.message;
+    statusEl.className = "pill crit";
+  }
+
+  presetEl.addEventListener("change", () => loadPreset(presetEl.value));
+  dialectEl.addEventListener("change", run);
+  preflightEl.addEventListener("change", run);
+  sqlIn.addEventListener("input", run);
+  document.getElementById("btn-apply").addEventListener("click", () => { sqlIn.value = sqlOut.textContent; run(); });
+  document.getElementById("btn-copy").addEventListener("click", () => { navigator.clipboard.writeText(sqlOut.textContent); });
+})();
+</script>
+</body>
+</html>
